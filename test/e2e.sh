@@ -100,6 +100,7 @@ if [ -n "$sdk" ]; then
     step "JavaScript SDKs"
     (cd "$root/test/sdk" && npm install --no-audit --no-fund --silent && node run.mjs)
     step "The Python example in the documentation"
+    # shellcheck disable=SC2016 # those are Markdown fences, not commands
     sed -n '/^```python$/,/^```$/p' "$root/docs/clients.md" | sed '/^```/d' |
         sed "s#https://llm.example.com/ollama#$base/ollama#; s#https://llm.example.com#$audience#" >"$tmp/app.py"
     cat >>"$tmp/app.py" <<'PY'
