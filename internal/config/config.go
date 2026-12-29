@@ -4,6 +4,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/url"
 	"os"
@@ -152,11 +153,54 @@ func Load(file string) (*Config, error) {
 	if err := dec.Decode(&c); err != nil {
 		return nil, fmt.Errorf("%s: %w", file, err)
 	}
+	if err := dec.Decode(new(any)); !errors.Is(err, io.EOF) {
+		return nil, fmt.Errorf("%s: only one YAML document is allowed; remove the line with ---", file)
+	}
+	if err := refuseEmpty(file); err != nil {
+		return nil, err
+	}
 	c.setDefaults()
 	if err := c.Validate(); err != nil {
 		return nil, fmt.Errorf("%s:\n%w", file, err)
 	}
 	return &c, nil
+}
+
+// refuseEmpty reports settings that are there but have no value. Leaving out
+// "models" or "apps" means all of them, so commenting out the last entry of a
+// list would otherwise open a service instead of closing it.
+func refuseEmpty(file string) error {
+	b, err := os.ReadFile(file)
+	if err != nil {
+		return err
+	}
+	var doc yaml.Node
+	if err := yaml.Unmarshal(b, &doc); err != nil {
+		return err
+	}
+	var errs []error
+	var walk func(n *yaml.Node, path string)
+	walk = func(n *yaml.Node, path string) {
+		switch {
+		case n.Tag == "!!null", n.Kind == yaml.SequenceNode && len(n.Content) == 0, n.Kind == yaml.MappingNode && len(n.Content) == 0:
+			errs = append(errs, fmt.Errorf("  - line %d: %s is empty; give it a value, or remove it", n.Line, path))
+		case n.Kind == yaml.DocumentNode:
+			walk(n.Content[0], "the file")
+		case n.Kind == yaml.MappingNode:
+			for i := 0; i+1 < len(n.Content); i += 2 {
+				walk(n.Content[i+1], n.Content[i].Value)
+			}
+		case n.Kind == yaml.SequenceNode:
+			for _, item := range n.Content {
+				walk(item, "an entry of "+path)
+			}
+		}
+	}
+	walk(&doc, "")
+	if len(errs) > 0 {
+		return fmt.Errorf("%s:\n%w", file, errors.Join(errs...))
+	}
+	return nil
 }
 
 func (c *Config) setDefaults() {
@@ -199,11 +243,17 @@ func (c *Config) Validate() error {
 	if c.Audience == "" {
 		bad("audience is required; use the public URL of this server")
 	}
+	if strings.HasPrefix(c.Audience, "https://vercel.com/") {
+		bad("audience must not be Vercel's default, because apps also send those tokens to other services")
+	}
 	if c.OnDeny != DenyClose && c.OnDeny != Deny444 {
 		bad("on_deny must be %q or %q", DenyClose, Deny444)
 	}
 	if c.Limits.RequestsPerMinute < 0 || c.Limits.Burst < 0 || c.Limits.Concurrent < 0 || c.Limits.MaxBodyMB < 0 {
 		bad("limits must not be negative")
+	}
+	if c.Limits.Burst > 0 && c.Limits.RequestsPerMinute == 0 {
+		bad("limits.burst does nothing without limits.requests_per_minute")
 	}
 
 	if len(c.Apps) == 0 {

@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"iter"
 	"net/http"
 	"net/url"
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/Anirban-Majumder/llmlatch/internal/config"
 )
@@ -138,41 +140,83 @@ func (s *service) modelAllowed(model string) bool {
 	return s.models == nil || s.models.MatchString(strings.TrimSuffix(model, ":latest"))
 }
 
-// modelInBody reads the model from a JSON request. It refuses anything that the
-// upstream could read as a different model than the one checked here.
-func modelInBody(body []byte) (string, error) {
-	dec := json.NewDecoder(bytes.NewReader(body))
-	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
-		return "", errors.New("the body must be a JSON object, because this service only allows some models")
+// checkModel applies the model list to a JSON body. inPath is the model from the
+// URL, or "" if the body has to name it. It refuses anything that the LLM server
+// could read as a request for a different model than the one checked here.
+func (s *service) checkModel(body []byte, inPath string) (status int, err error) {
+	if !json.Valid(body) || !utf8.Valid(body) || bytes.TrimLeft(body, " \t\r\n")[0] != '{' {
+		return http.StatusBadRequest, errors.New("the body must be a JSON object, because this service only allows some models")
 	}
-	model, found := "", false
-	for dec.More() {
-		t, err := dec.Token()
-		if err != nil {
-			return "", errors.New("the body is not valid JSON")
-		}
-		key, _ := t.(string)
-		var value json.RawMessage
-		if err := dec.Decode(&value); err != nil {
-			return "", errors.New("the body is not valid JSON")
-		}
+	model, named := inPath, 0
+	for key, value := range fields(body) {
+		key = strings.ToLower(key)
 		switch {
-		case strings.EqualFold(key, "model"):
-			if found || json.Unmarshal(value, &model) != nil {
-				return "", errors.New("the body must name one model")
+		case key == "model" && inPath == "":
+			named++
+			if json.Unmarshal(value, &model) != nil {
+				return http.StatusBadRequest, errors.New("model must be a text")
 			}
-			found = true
-		case strings.EqualFold(key, "models"), strings.EqualFold(key, "fallbacks"):
-			return "", errors.New(key + " is not allowed, because this service only allows some models")
+		case key == "models" || strings.HasSuffix(key, "fallbacks"):
+			return http.StatusBadRequest, errors.New(key + " is not allowed, because this service only allows some models")
 		}
 	}
-	if _, err := dec.Token(); err != nil || dec.More() {
-		return "", errors.New("the body is not valid JSON")
+	if inPath == "" && (named != 1 || model == "") {
+		return http.StatusBadRequest, errors.New("the body must name one model")
 	}
-	if model == "" {
-		return "", errors.New("the body must name a model")
+	if !s.modelAllowed(model) {
+		return http.StatusForbidden, errors.New("model " + model + " is not allowed")
 	}
-	return model, nil
+	return 0, nil
+}
+
+// fields yields the top level of a valid JSON object, including repeated keys.
+// Unlike json.Decoder it does not copy the values, which can be large images.
+func fields(object []byte) iter.Seq2[string, []byte] {
+	return func(yield func(string, []byte) bool) {
+		i := bytes.IndexByte(object, '{') + 1
+		// next returns the end of the text or value that starts at i.
+		next := func(i int) int {
+			depth := 0
+			for ; i < len(object); i++ {
+				switch object[i] {
+				case '"':
+					for i++; object[i] != '"'; i++ {
+						if object[i] == '\\' {
+							i++
+						}
+					}
+				case '{', '[':
+					depth++
+				case '}', ']':
+					if depth == 0 {
+						return i
+					}
+					depth--
+				case ',', ':':
+					if depth == 0 {
+						return i
+					}
+				}
+			}
+			return i
+		}
+		for object[i-1] != '}' {
+			end := next(i)
+			if object[end] != ':' {
+				return // an empty object
+			}
+			var key string
+			if json.Unmarshal(object[i:end], &key) != nil {
+				return
+			}
+			start := end + 1
+			end = next(start)
+			if !yield(key, object[start:end]) {
+				return
+			}
+			i = end + 1
+		}
+	}
 }
 
 func newService(cfg config.Service) (*service, error) {

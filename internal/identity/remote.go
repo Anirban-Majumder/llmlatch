@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 	"time"
 
@@ -67,11 +68,13 @@ func (r *remoteKeys) keyfunc(ctx context.Context) (jwt.Keyfunc, error) {
 	if r.keys == nil {
 		return nil, fmt.Errorf("signing keys of %s are not loaded: %w", r.issuer, r.err)
 	}
-	return r.keys.KeyfuncCtx(ctx), nil
+	// Looking for an unknown key may download the keys again. A caller that hangs
+	// up must not cancel that for everyone else.
+	return r.keys.KeyfuncCtx(context.WithoutCancel(ctx)), nil
 }
 
-func loadKeys(ctx context.Context, issuer string) (keyfunc.Keyfunc, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, issuer+"/.well-known/openid-configuration", nil)
+func loadKeys(ctx context.Context, issuer string) (keys keyfunc.Keyfunc, err error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(issuer, "/")+"/.well-known/openid-configuration", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -96,17 +99,26 @@ func loadKeys(ctx context.Context, issuer string) (keyfunc.Keyfunc, error) {
 	if u, err := url.Parse(doc.JWKSURI); err != nil || (u.Scheme != "https" && !config.IsLoopback(u.Host)) {
 		return nil, fmt.Errorf("%s has an unusable jwks_uri %q", req.URL, doc.JWKSURI)
 	}
+	// On failure, end the refresh that keyfunc runs in the background.
+	ctx, cancel := context.WithCancel(ctx)
+	defer func() {
+		if err != nil {
+			cancel()
+		}
+	}()
 	failOnFirst := false
 	return keyfunc.NewDefaultOverrideCtx(ctx, []string{doc.JWKSURI}, keyfunc.Override{
 		Client:                    client,
 		HTTPTimeout:               client.Timeout,
 		NoErrorReturnFirstHTTPReq: &failOnFirst,
 		RefreshInterval:           time.Hour,
-		// Anyone can send a token with an unknown key ID. The limiter keeps that
-		// from turning into requests to the issuer, and the short wait keeps
-		// those callers from holding connections open while they queue for it.
+		// An unknown key ID usually means that the issuer has new keys, but
+		// anyone can make one up. The limiter keeps that from turning into a
+		// flood of requests to the issuer: callers that would have to wait for
+		// longer than RateLimitWaitMax are refused at once. The same time also
+		// has to be enough for the download itself.
 		RefreshUnknownKID: rate.NewLimiter(rate.Every(30*time.Second), 1),
-		RateLimitWaitMax:  time.Millisecond,
+		RateLimitWaitMax:  5 * time.Second,
 		RefreshErrorHandlerFunc: func(u string) func(context.Context, error) {
 			return func(_ context.Context, err error) {
 				slog.Error("could not refresh signing keys", "url", u, "error", err)

@@ -3,12 +3,12 @@
 package proxy
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/sync/semaphore"
 	"golang.org/x/time/rate"
 
 	"github.com/Anirban-Majumder/llmlatch/internal/config"
@@ -26,6 +27,10 @@ import (
 
 // statusDeny is Nginx's code for closing a connection without a response.
 const statusDeny = 444
+
+// minBodyMemory is the least memory that all checked request bodies together may
+// use at one time.
+var minBodyMemory int64 = 128 << 20 // changed in tests
 
 var responseHeaders = []string{"Content-Type", "Content-Length", "Retry-After"}
 
@@ -46,6 +51,8 @@ type Handler struct {
 	limits   config.Limits
 	onDeny   string
 	proxy    *httputil.ReverseProxy
+	// memory is shared by the bodies that are being checked for their model.
+	memory *semaphore.Weighted
 
 	mu    sync.Mutex
 	usage map[string]*usage
@@ -65,7 +72,8 @@ type target struct {
 type targetKey struct{}
 
 func New(cfg *config.Config, v *identity.Verifier) (*Handler, error) {
-	h := &Handler{verifier: v, limits: cfg.Limits, onDeny: cfg.OnDeny, usage: map[string]*usage{}}
+	h := &Handler{verifier: v, limits: cfg.Limits, onDeny: cfg.OnDeny, usage: map[string]*usage{},
+		memory: semaphore.NewWeighted(max(minBodyMemory, cfg.Limits.MaxBodyMB<<20))}
 	for _, sc := range cfg.Services {
 		s, err := newService(sc)
 		if err != nil {
@@ -83,7 +91,7 @@ func New(cfg *config.Config, v *identity.Verifier) (*Handler, error) {
 	transport.ResponseHeaderTimeout = 10 * time.Minute
 
 	h.proxy = &httputil.ReverseProxy{
-		Transport:     transport,
+		Transport:     withoutTrailers{transport},
 		FlushInterval: -1, // send streamed tokens on immediately
 		ErrorLog:      slog.NewLogLogger(slog.Default().Handler(), slog.LevelWarn),
 		Rewrite: func(r *httputil.ProxyRequest) {
@@ -94,6 +102,7 @@ func New(cfg *config.Config, v *identity.Verifier) (*Handler, error) {
 			r.Out.URL = &u
 			r.Out.Host = u.Host
 			r.Out.Header = pick(r.In.Header, t.service.requestHeaders)
+			r.Out.Trailer = nil // some servers treat trailers like headers
 			// The caller's token stops here; the upstream only sees its own key.
 			for _, name := range tokenHeaders {
 				r.Out.Header.Del(name)
@@ -128,14 +137,16 @@ func New(cfg *config.Config, v *identity.Verifier) (*Handler, error) {
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
-	client := r.Header.Get("X-Real-Ip")
-	if client == "" {
-		client = r.RemoteAddr
+	// A stranger can put anything in the header, so it is logged under a name of
+	// its own, and only if it is an address.
+	client := []any{"client", r.RemoteAddr}
+	if ip := net.ParseIP(r.Header.Get("X-Real-Ip")); ip != nil {
+		client = append(client, "x_real_ip", ip.String())
 	}
 
 	id, err := h.verifier.Verify(r.Context(), findToken(r.Header))
 	if err != nil {
-		slog.Warn("dropped", "reason", err.Error(), "client", client)
+		slog.Warn("dropped", append([]any{"reason", err.Error()}, client...)...)
 		h.deny(w)
 		return
 	}
@@ -143,8 +154,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// The caller is a known app from here on, so it gets real error messages.
 	rec := &statusRecorder{ResponseWriter: w}
 	defer func() {
-		slog.Info("request", "app", id.App, "from", id.Detail, "method", r.Method, "path", r.URL.Path,
-			"status", rec.status, "ms", time.Since(start).Milliseconds(), "client", client)
+		slog.Info("request", append([]any{"app", id.App, "from", id.Detail, "method", r.Method, "path", r.URL.Path,
+			"status", rec.status, "ms", time.Since(start).Milliseconds()}, client...)...)
 	}()
 
 	s, path := h.route(r.URL)
@@ -188,17 +199,32 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	r.Body = http.MaxBytesReader(rec, r.Body, maxBody)
-	if s.models != nil && s.api.inPath == nil && r.Method != http.MethodGet {
-		if !h.checkBody(rec, r, s) {
+	if s.models != nil && r.Method != http.MethodGet {
+		done, ok := h.checkBody(rec, r, s, model, maxBody)
+		defer done()
+		if !ok {
 			return
 		}
 	}
 	h.proxy.ServeHTTP(rec, r.WithContext(context.WithValue(r.Context(), targetKey{}, target{s, path})))
 }
 
-// checkBody applies the model list to APIs that name the model in the body.
-func (h *Handler) checkBody(w http.ResponseWriter, r *http.Request, s *service) bool {
-	body, err := io.ReadAll(r.Body)
+// checkBody reads the body and applies the model list to it. The caller must run
+// done when the request is over.
+func (h *Handler) checkBody(w http.ResponseWriter, r *http.Request, s *service, model string, maxBody int64) (done func(), ok bool) {
+	size := r.ContentLength
+	if size < 0 {
+		size = maxBody
+	}
+	if h.memory.Acquire(r.Context(), size) != nil {
+		return func() {}, false // the caller has gone
+	}
+	done = sync.OnceFunc(func() { h.memory.Release(size) })
+
+	// A slow upload must not keep its share of the memory for ever.
+	conn := http.NewResponseController(w)
+	conn.SetReadDeadline(time.Now().Add(2 * time.Minute))
+	data, err := readAll(r.Body, r.ContentLength)
 	if err != nil {
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {
@@ -206,24 +232,72 @@ func (h *Handler) checkBody(w http.ResponseWriter, r *http.Request, s *service) 
 		} else {
 			s.fail(w, r, http.StatusBadRequest, "could not read the request body")
 		}
-		return false
+		return done, false
 	}
-	model, err := modelInBody(body)
+	conn.SetReadDeadline(time.Time{})
+
+	if status, err := s.checkModel(data, model); err != nil {
+		s.fail(w, r, status, err.Error())
+		return done, false
+	}
+	r.Body = &checkedBody{data, done}
+	r.ContentLength = int64(len(data))
+	// It was checked as JSON, so the LLM server must not read it as anything else.
+	r.Header.Set("Content-Type", "application/json")
+	return done, true
+}
+
+// readAll does not need more memory than the body when its size is known.
+func readAll(r io.Reader, size int64) ([]byte, error) {
+	if size < 0 {
+		return io.ReadAll(r)
+	}
+	b := make([]byte, size)
+	_, err := io.ReadFull(r, b)
+	return b, err
+}
+
+// checkedBody gives its memory back once it has been sent on, because the answer
+// can take minutes. It cannot wait for Close: the reverse proxy delays that until
+// the answer is complete.
+type checkedBody struct {
+	data    []byte
+	release func()
+}
+
+func (b *checkedBody) Read(p []byte) (int, error) {
+	if len(b.data) == 0 {
+		b.data = nil
+		b.release()
+		return 0, io.EOF
+	}
+	n := copy(p, b.data)
+	b.data = b.data[n:]
+	return n, nil
+}
+
+func (b *checkedBody) Close() error { return nil }
+
+// withoutTrailers hides the trailers of an answer, which could carry headers that
+// are not on the list. It has to return a copy, because the original gets its
+// trailers later, while the body is being read.
+type withoutTrailers struct{ http.RoundTripper }
+
+func (t withoutTrailers) RoundTrip(r *http.Request) (*http.Response, error) {
+	res, err := t.RoundTripper.RoundTrip(r)
 	if err != nil {
-		s.fail(w, r, http.StatusBadRequest, err.Error())
-		return false
+		return nil, err
 	}
-	if !s.modelAllowed(model) {
-		s.fail(w, r, http.StatusForbidden, "model "+model+" is not allowed")
-		return false
-	}
-	r.Body = io.NopCloser(bytes.NewReader(body))
-	r.ContentLength = int64(len(body))
-	return true
+	answer := *res
+	answer.Trailer = nil
+	return &answer, nil
 }
 
 // deny ends a request without telling the caller anything.
 func (h *Handler) deny(w http.ResponseWriter) {
+	// Otherwise the server waits for the rest of the body before it closes the
+	// connection, and a stranger who never sends it could keep it open.
+	http.NewResponseController(w).SetReadDeadline(time.Now())
 	if h.onDeny == config.Deny444 {
 		w.WriteHeader(statusDeny)
 		return
@@ -322,6 +396,9 @@ type statusRecorder struct {
 }
 
 func (r *statusRecorder) WriteHeader(code int) {
+	if code < 200 {
+		return // interim answers would bring headers that are not on the list
+	}
 	r.status = code
 	r.ResponseWriter.WriteHeader(code)
 }

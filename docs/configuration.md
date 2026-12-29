@@ -1,6 +1,6 @@
 # Configuration
 
-llmlatch reads one YAML file. `llmlatch where` prints its location, and `--config` or `LLMLATCH_CONFIG` changes it. Restart llmlatch after a change. Unknown settings are errors.
+llmlatch reads one YAML file. `llmlatch where` prints its location, and `--config` or `LLMLATCH_CONFIG` changes it. Restart llmlatch after a change. Unknown settings are errors, and so are settings without a value, such as a list whose last entry is commented out.
 
 [config.example.yaml](../config.example.yaml) is a complete example.
 
@@ -60,9 +60,11 @@ Each app has a `name` and exactly one of these:
 
 WebSocket APIs, such as realtime voice, are not supported.
 
+With `models` set, requests have to be JSON, so `audio/transcriptions` is refused. Lists of models still show the names of all of them.
+
 ### Sharing a gateway
 
-LiteLLM, Bifrost and similar gateways can reach many paid providers. Give llmlatch its own key in the gateway, limited to what your apps need, and set it as `key_file`. `models` works too, but the gateway's own limits are the stronger protection, because gateways accept extra fields that change where a request goes.
+LiteLLM, Bifrost and similar gateways can reach many paid providers. Give llmlatch its own key in the gateway, limited to what your apps need, and set it as `key_file`. `models` works too, but the gateway's own limits are the stronger protection, because gateways accept extra fields that change where a request goes. llmlatch refuses the ones it knows, such as `fallbacks`.
 
 ## `limits`
 
@@ -74,6 +76,8 @@ They apply to each app separately, and to each project of a `vercel` app. `0` me
 | `burst` | same as `requests_per_minute` | How many may arrive at once before the rate applies. |
 | `concurrent` | `0` | Requests running at the same time. Useful for a single GPU. |
 | `max_body_mb` | `32` | |
+
+An answer has to start within 10 minutes, and can then take as long as it needs. Stream long answers.
 
 ## Running in the background
 

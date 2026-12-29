@@ -55,17 +55,26 @@ func run(ctx context.Context, args []string) error {
 	command, args := args[0], args[1:]
 	fs := flag.NewFlagSet(command, flag.ContinueOnError)
 	configFile := fs.String("config", config.Find(), "config file")
+	parse := func() error {
+		if err := fs.Parse(args); err != nil {
+			return err
+		}
+		if fs.NArg() > 0 {
+			return fmt.Errorf("unexpected %q; to choose a config file, use --config FILE", fs.Arg(0))
+		}
+		return nil
+	}
 
 	switch command {
 	case "init":
 		return setup.Init(ctx, args, os.Stdin, os.Stdout)
 	case "serve":
-		if err := fs.Parse(args); err != nil {
+		if err := parse(); err != nil {
 			return err
 		}
 		return serve(ctx, *configFile)
 	case "check":
-		if err := fs.Parse(args); err != nil {
+		if err := parse(); err != nil {
 			return err
 		}
 		return check(ctx, *configFile)
@@ -74,12 +83,12 @@ func run(ctx context.Context, args []string) error {
 		if len(args) > 0 {
 			action, args = args[0], args[1:]
 		}
-		if err := fs.Parse(args); err != nil {
+		if err := parse(); err != nil {
 			return err
 		}
 		return setup.Service(action, *configFile, os.Stdout)
 	case "where":
-		if err := fs.Parse(args); err != nil {
+		if err := parse(); err != nil {
 			return err
 		}
 		fmt.Println(*configFile)
@@ -143,6 +152,10 @@ func serve(ctx context.Context, configFile string) error {
 	}
 	cancel()
 
+	if cfg.Health != "" && !config.IsLoopback(cfg.Health) {
+		slog.Warn("the health check can be reached from other machines", "address", cfg.Health)
+	}
+
 	servers := []*http.Server{{
 		Addr:    cfg.Listen,
 		Handler: handler,
@@ -150,7 +163,9 @@ func serve(ctx context.Context, configFile string) error {
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 		MaxHeaderBytes:    32 << 10,
-		ErrorLog:          slog.NewLogLogger(slog.Default().Handler(), slog.LevelWarn),
+		// Without this, Go answers "OPTIONS *" itself, even to strangers.
+		DisableGeneralOptionsHandler: true,
+		ErrorLog:                     slog.NewLogLogger(slog.Default().Handler(), slog.LevelWarn),
 	}}
 	if cfg.Health != "" {
 		mux := http.NewServeMux()
@@ -181,10 +196,15 @@ func serve(ctx context.Context, configFile string) error {
 		return err
 	case <-ctx.Done():
 	}
-	slog.Info("shutting down")
+	stop() // a second Ctrl-C ends it at once
+	slog.Info("finishing open requests")
 	drain, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	return servers[0].Shutdown(drain)
+	if servers[0].Shutdown(drain) != nil {
+		slog.Warn("ending requests that are still running")
+		servers[0].Close()
+	}
+	return nil
 }
 
 // check tests everything serve depends on and reports each part.

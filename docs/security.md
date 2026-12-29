@@ -26,7 +26,9 @@ If step 1 or 2 fails, the connection closes without a response. After that the c
 - **Flooding.** Refusing a caller is cheap but not free. For protection against large attacks, put a service such as Cloudflare in front.
 - **Prompt injection, or anything else inside a request.** llmlatch doesn't look at prompts.
 
-A refused caller can still tell that *something* answers at your address, because the HTTPS connection is set up before the token arrives.
+A refused caller can still tell that *something* answers at your address, because the HTTPS connection is set up before the token arrives. A request that isn't valid HTTP gets a generic error from the web server in front, or from Go.
+
+In the log, `x_real_ip` is what the request claims. It is only reliable if your own reverse proxy sets that header, as the Nginx and Caddy examples do.
 
 ## Reporting a vulnerability
 

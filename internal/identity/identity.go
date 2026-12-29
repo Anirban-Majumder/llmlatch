@@ -7,6 +7,7 @@ package identity
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -78,6 +79,7 @@ func (v *Verifier) addOIDC(ctx context.Context, audience, issuer string, r rule)
 				jwt.WithValidMethods([]string{"RS256", "RS384", "RS512", "PS256", "ES256", "ES384", "EdDSA"}),
 				jwt.WithIssuer(issuer), jwt.WithAudience(audience),
 				jwt.WithExpirationRequired(), jwt.WithLeeway(leeway),
+				jwt.WithJSONNumber(), // float64 would round large IDs
 			),
 		}
 		v.sources[issuer] = s
@@ -95,7 +97,9 @@ func (v *Verifier) Wait(ctx context.Context) error {
 		select {
 		case <-s.remote.loaded:
 		case <-ctx.Done():
-			errs = append(errs, fmt.Errorf("%s: %w", issuer, s.remote.problem()))
+			if err := s.remote.problem(); err != nil {
+				errs = append(errs, fmt.Errorf("%s: %w", issuer, err))
+			}
 		}
 	}
 	return errors.Join(errs...)
@@ -173,8 +177,8 @@ func text(v any) string {
 		return v
 	case bool:
 		return fmt.Sprint(v)
-	case float64:
-		return fmt.Sprintf("%.0f", v)
+	case json.Number:
+		return v.String()
 	}
 	return ""
 }

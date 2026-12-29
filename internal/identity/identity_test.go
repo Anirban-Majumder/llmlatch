@@ -5,10 +5,12 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -145,6 +147,8 @@ func TestKeyPairs(t *testing.T) {
 		"valid for too long":        signFor(t, secret, audience, time.Hour),
 		"expired":                   signFor(t, secret, audience, -time.Minute),
 		"HMAC with the public key":  testissuer.Sign(t, jwt.SigningMethodHS256, der, "", testissuer.Claims("llmlatch:vps", audience, nil)),
+		"no iat":                    signClaims(t, secret, c{"iat": nil, "exp": time.Now().Add(5 * time.Minute).Unix()}),
+		"from the future":           signClaims(t, secret, c{"iat": time.Now().Add(5 * time.Minute).Unix(), "exp": time.Now().Add(9 * time.Minute).Unix()}),
 		"RSA":                       testissuer.Sign(t, jwt.SigningMethodRS256, testissuer.Key, "", testissuer.Claims("llmlatch:vps", audience, nil)),
 		"an app that doesn't exist": sign("ghost."+strings.SplitN(secret, ".", 2)[1], audience, time.Minute),
 	} {
@@ -159,6 +163,10 @@ func TestKeyPairs(t *testing.T) {
 
 // signFor signs tokens that SignToken refuses to make.
 func signFor(t *testing.T, secret, audience string, life time.Duration) string {
+	return signClaims(t, secret, c{"aud": audience, "exp": time.Now().Add(life).Unix()})
+}
+
+func signClaims(t *testing.T, secret string, changes c) string {
 	t.Helper()
 	app, encoded, _ := strings.Cut(secret, ".")
 	der, _ := base64.RawURLEncoding.DecodeString(encoded)
@@ -166,7 +174,7 @@ func signFor(t *testing.T, secret, audience string, life time.Duration) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return testissuer.Sign(t, jwt.SigningMethodES256, key, "", testissuer.Claims("llmlatch:"+app, audience, c{"exp": time.Now().Add(life).Unix()}))
+	return testissuer.Sign(t, jwt.SigningMethodES256, key, "", testissuer.Claims("llmlatch:"+app, audience, changes))
 }
 
 func TestSignTokenRefusesUselessTokens(t *testing.T) {
@@ -174,6 +182,116 @@ func TestSignTokenRefusesUselessTokens(t *testing.T) {
 	for _, life := range []time.Duration{0, -time.Minute, 10 * time.Minute, time.Hour} {
 		if _, err := SignToken(secret, audience, life); err == nil {
 			t.Errorf("%s: no error", life)
+		}
+	}
+}
+
+// An issuer replaces its keys from time to time. Apps must not notice.
+func TestNewKeysAreFoundWhenTheIssuerRotates(t *testing.T) {
+	var rotated atomic.Bool
+	old, replacement := testissuer.New(t), testissuer.NewWithKey(t, "k2", testissuer.Stranger)
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(50 * time.Millisecond) // real issuers are not instant
+		if r.URL.Path != "/jwks" {
+			json.NewEncoder(w).Encode(map[string]string{"issuer": srv.URL, "jwks_uri": srv.URL + "/jwks"})
+			return
+		}
+		from := old
+		if rotated.Load() {
+			from = replacement
+		}
+		res, err := http.Get(from + "/jwks")
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer res.Body.Close()
+		io.Copy(w, res.Body)
+	}))
+	defer srv.Close()
+	v := verifier(t, config.App{Name: "a", OIDC: &config.OIDC{Issuer: srv.URL, Claims: map[string]config.Values{"x": {"y"}}}})
+	token := testissuer.Sign(t, jwt.SigningMethodRS256, testissuer.Stranger, "k2", testissuer.Claims(srv.URL, audience, c{"x": "y"}))
+	rotated.Store(true)
+
+	// The first caller hangs up during the download, which must not spoil it for
+	// the next one.
+	gone, hangUp := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer hangUp()
+	v.Verify(gone, token)
+	if _, err := v.Verify(t.Context(), token); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestIssuerDocumentsAreChecked(t *testing.T) {
+	var document map[string]string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/x/.well-known/openid-configuration" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		json.NewEncoder(w).Encode(document)
+	}))
+	defer srv.Close()
+	keys := testissuer.New(t) + "/jwks"
+	for name, tc := range map[string]struct{ issuer, document, jwks, want string }{
+		"good":               {"/x", "/x", keys, ""},
+		"ends with a slash":  {"/x/", "/x/", keys, ""},
+		"someone else's":     {"/x", "/y", keys, "belongs to issuer"},
+		"keys without https": {"/x", "/x", "http://keys.example.com/jwks", "unusable jwks_uri"},
+	} {
+		document = map[string]string{"issuer": srv.URL + tc.document, "jwks_uri": tc.jwks}
+		_, err := loadKeys(t.Context(), srv.URL+tc.issuer)
+		if (tc.want == "") != (err == nil) || err != nil && !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: got %v, want %q", name, err, tc.want)
+		}
+	}
+}
+
+func TestFailedLoadsLeaveNothingRunning(t *testing.T) {
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/jwks" {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]string{"issuer": srv.URL, "jwks_uri": srv.URL + "/jwks"})
+	}))
+	defer srv.Close()
+	before := runtime.NumGoroutine()
+	for range 20 {
+		if _, err := loadKeys(t.Context(), srv.URL); err == nil {
+			t.Fatal("no error")
+		}
+	}
+	for range 100 {
+		if runtime.NumGoroutine() < before+10 {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Errorf("%d goroutines before, %d after", before, runtime.NumGoroutine())
+}
+
+func TestWaitOnlyNamesBrokenIssuers(t *testing.T) {
+	v := verifier(t, config.App{Name: "a", OIDC: &config.OIDC{Issuer: testissuer.New(t), Claims: map[string]config.Values{"x": {"y"}}}})
+	over, cancel := context.WithCancel(t.Context())
+	cancel()
+	for range 200 {
+		if err := v.Wait(over); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestLargeNumbersAreNotRounded(t *testing.T) {
+	issuer := testissuer.New(t)
+	v := verifier(t, config.App{Name: "a", OIDC: &config.OIDC{Issuer: issuer, Claims: map[string]config.Values{"id": {"9007199254740992"}}}})
+	for id, want := range map[string]bool{"9007199254740992": true, "9007199254740993": false, "9007199254740992.4": false} {
+		_, err := v.Verify(t.Context(), testissuer.Sign(t, jwt.SigningMethodRS256, testissuer.Key, "k1", testissuer.Claims(issuer, audience, c{"id": json.Number(id)})))
+		if (err == nil) != want {
+			t.Errorf("%s: %v", id, err)
 		}
 	}
 }

@@ -29,7 +29,10 @@ func newKey() *rsa.PrivateKey {
 
 // New starts an issuer. Like Vercel's and Fly.io's, every path below it is an
 // issuer of its own.
-func New(t *testing.T) string {
+func New(t *testing.T) string { return NewWithKey(t, "k1", Key) }
+
+// NewWithKey starts an issuer that signs with another key.
+func NewWithKey(t *testing.T, kid string, key *rsa.PrivateKey) string {
 	t.Helper()
 	var srv *httptest.Server
 	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -38,9 +41,9 @@ func New(t *testing.T) string {
 			return
 		}
 		json.NewEncoder(w).Encode(map[string]any{"keys": []any{map[string]any{
-			"kty": "RSA", "use": "sig", "alg": "RS256", "kid": "k1",
-			"n": base64.RawURLEncoding.EncodeToString(Key.N.Bytes()),
-			"e": base64.RawURLEncoding.EncodeToString(big.NewInt(int64(Key.E)).Bytes()),
+			"kty": "RSA", "use": "sig", "alg": "RS256", "kid": kid,
+			"n": base64.RawURLEncoding.EncodeToString(key.N.Bytes()),
+			"e": base64.RawURLEncoding.EncodeToString(big.NewInt(int64(key.E)).Bytes()),
 		}}})
 	}))
 	t.Cleanup(srv.Close)
