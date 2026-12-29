@@ -1,0 +1,88 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "0 6 * * 1" # new vulnerabilities appear without a push
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with: { go-version-file: go.mod }
+      - uses: actions/setup-node@v7
+        with: { node-version: 20 } # the oldest version the client supports
+      - run: sudo apt-get update && sudo apt-get install -y nginx-light
+      - run: test -z "$(gofmt -l .)"
+      - run: go vet ./...
+      - run: go test -race -count=1 ./...
+        env: { LLMLATCH_NEED_NGINX: "1" }
+      - run: npm test
+        working-directory: client
+      - run: shellcheck install.sh test/e2e.sh
+
+  vulnerabilities:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with: { go-version-file: go.mod }
+      - run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+
+  # Installs a release like a user would, and calls a real model through it.
+  install:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-go@v7
+        with: { go-version-file: go.mod }
+      - uses: actions/setup-node@v7
+        with: { node-version: 24 }
+      - uses: goreleaser/goreleaser-action@v7
+        with: { version: "~> v2", args: release --snapshot --clean }
+      - run: curl -fsSL https://ollama.com/install.sh | sh && ollama pull smollm2:135m
+      - run: |
+          sudo loginctl enable-linger "$USER"
+          export XDG_RUNTIME_DIR=/run/user/$(id -u)
+          test/e2e.sh dist --sdk
+
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker build -t llmlatch . && docker run --rm llmlatch version
+
+  # macOS and Windows minutes are expensive for private repositories, so there
+  # they only run by hand.
+  other-systems:
+    if: ${{ !github.event.repository.private || github.event_name == 'workflow_dispatch' }}
+    strategy:
+      fail-fast: false
+      matrix: { os: [macos-latest, windows-latest] }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-go@v7
+        with: { go-version-file: go.mod }
+      - run: go test -count=1 ./...
+      - if: runner.os == 'macOS'
+        uses: goreleaser/goreleaser-action@v7
+        with: { version: "~> v2", args: release --snapshot --clean }
+      - if: runner.os == 'macOS'
+        run: test/e2e.sh dist

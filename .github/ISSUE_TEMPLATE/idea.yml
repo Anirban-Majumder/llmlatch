@@ -1,0 +1,8 @@
+name: Idea or platform report
+description: Suggest something, or tell us how a platform or LLM server works with llmlatch
+body:
+  - type: textarea
+    attributes:
+      label: What are you trying to do?
+    validations:
+      required: true

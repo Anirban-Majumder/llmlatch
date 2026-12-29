@@ -1,0 +1,5 @@
+/llmlatch
+/dist/
+/config.yaml
+*.key
+node_modules/

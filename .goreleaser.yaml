@@ -1,0 +1,21 @@
+version: 2
+project_name: llmlatch
+builds:
+  - env: [CGO_ENABLED=0]
+    goos: [linux, darwin, windows]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    ldflags: ["-s -w -X main.version={{ .Version }}"]
+    mod_timestamp: "{{ .CommitTimestamp }}"
+archives:
+  # install.sh depends on these names.
+  - name_template: "llmlatch_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    files: [LICENSE, README.md, config.example.yaml, packaging/*]
+checksum:
+  name_template: checksums.txt
+changelog:
+  use: github-native

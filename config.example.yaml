@@ -1,0 +1,45 @@
+# llmlatch config. Every setting: docs/configuration.md
+listen: 127.0.0.1:8484
+
+# Your apps ask for tokens made out to this name. Use the public URL of this
+# machine, or anything else that is unique to it.
+audience: https://llm.example.com
+
+# What happens to callers that fail a check:
+#   close  the connection is closed without a response
+#   "444"  the same, but done by the Nginx or Caddy in front
+on_deny: close
+
+# Who may connect.
+apps:
+  - name: my-sites
+    vercel:
+      team: acme
+      team_id: team_xxxxxxxxxxxxxxxxxxxxxxxx
+      projects: ["*"]
+      environments: [production, preview]
+
+  - name: my-fly-app
+    oidc:
+      issuer: https://oidc.fly.io/acme
+      claims:
+        app_name: my-app
+
+# What they may use. Only endpoints that run models are shared, never the ones
+# that manage the server.
+services:
+  - name: ollama
+    type: ollama
+    upstream: http://127.0.0.1:11434
+    models: ["llama3*", "qwen3*"]
+
+  - name: gateway
+    type: openai
+    upstream: http://127.0.0.1:4000
+    apps: [my-sites]
+    # key_file: /etc/llmlatch/gateway.key
+
+# Per app, and per project for Vercel. 0 means unlimited.
+limits:
+  requests_per_minute: 120
+  concurrent: 8

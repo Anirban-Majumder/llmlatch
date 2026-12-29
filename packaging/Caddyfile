@@ -1,0 +1,15 @@
+# Set on_deny: "444" in the llmlatch config. Caddy gets the HTTPS certificate by
+# itself.
+llm.example.com {
+	reverse_proxy 127.0.0.1:8484 {
+		flush_interval -1
+		header_up X-Real-IP {remote_host}
+
+		# llmlatch answers 444 when verification fails. "abort" closes the
+		# connection without a response.
+		@refused status 444
+		handle_response @refused {
+			abort
+		}
+	}
+}

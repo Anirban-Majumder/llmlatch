@@ -1,0 +1,24 @@
+name: Something doesn't work
+description: Report a bug, or an app that can't connect
+labels: [bug]
+body:
+  - type: textarea
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Output of `llmlatch check`, and the log lines around the problem
+      description: Neither contains tokens or keys, but please look for private names before you post.
+      render: text
+    validations:
+      required: true
+  - type: input
+    attributes:
+      label: Versions
+      placeholder: llmlatch 0.1.0, Ubuntu 26.04, Ollama 0.15
+  - type: input
+    attributes:
+      label: Where does your app run, and how does it reach your machine?
+      placeholder: Vercel, through Tailscale Funnel
