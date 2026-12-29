@@ -78,34 +78,31 @@ const claude = new Anthropic({ baseURL: 'https://llm.example.com/ollama', apiKey
 
 ## Python
 
-Needs `pip install openai "pyjwt[crypto]"` and a key from `llmlatch keygen`.
+Needs `pip install openai "pyjwt[crypto]"`, with `openai` 1.106 or newer, and a key from `llmlatch keygen`.
 
 ```python
 import base64, os, time
 
 import jwt
-import httpx
 from cryptography.hazmat.primitives.serialization import load_der_private_key
-from openai import DefaultHttpxClient, OpenAI
+from openai import OpenAI
 
 
-class LatchAuth(httpx.Auth):
-    def __init__(self, key, audience):
-        self.app, encoded = key.split(".", 1)
-        self.key = load_der_private_key(base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4)), None)
-        self.audience = audience
+def signed_token(key, audience):
+    app, encoded = key.strip().split(".", 1)
+    private_key = load_der_private_key(base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4)), None)
 
-    def auth_flow(self, request):
+    def get_token():
         now = int(time.time())
-        claims = {"iss": f"llmlatch:{self.app}", "aud": self.audience, "iat": now, "exp": now + 300}
-        request.headers["Authorization"] = "Bearer " + jwt.encode(claims, self.key, algorithm="ES256")
-        yield request
+        claims = {"iss": f"llmlatch:{app}", "aud": audience, "iat": now, "exp": now + 300}
+        return jwt.encode(claims, private_key, algorithm="ES256")
+
+    return get_token
 
 
 llm = OpenAI(
     base_url="https://llm.example.com/ollama/v1",
-    api_key="unused",
-    http_client=DefaultHttpxClient(auth=LatchAuth(os.environ["LLMLATCH_KEY"], "https://llm.example.com")),
+    api_key=signed_token(os.environ["LLMLATCH_KEY"], "https://llm.example.com"),  # called for every request
 )
 ```
 
