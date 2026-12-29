@@ -79,6 +79,18 @@ llmlatch service install
 base=http://127.0.0.1:8484
 wait_for $base/
 
+step "Installing it again restarts it"
+llmlatch service install
+
+step "It says so when it can't start"
+# Take the port away from it, like another program would.
+cp "$config" "$tmp/working.yaml"
+sed 's/8484/9911/' "$tmp/working.yaml" >"$config"
+if llmlatch service install 2>"$tmp/error.txt"; then fail "it claimed to work on a port that is in use"; fi
+grep -q "another program is using" "$tmp/error.txt" || fail "$(cat "$tmp/error.txt")"
+cp "$tmp/working.yaml" "$config"
+llmlatch service install
+
 step "Strangers get no response"
 for args in "" "-H Authorization:Bearer.x" "-H X-Api-Key:sk-1234"; do
     code=0

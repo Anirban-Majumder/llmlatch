@@ -60,7 +60,7 @@ var apis = map[string]api{
 		query:     map[string][]string{"alt": {"sse"}},
 		// No slash in the model: gateways read "provider/model" as a request for
 		// another provider.
-		inPath: regexp.MustCompile(`^/v1beta/models/([a-z0-9][a-z0-9.\-]*):(?:generateContent|streamGenerateContent|embedContent|batchEmbedContents|countTokens)$`),
+		inPath: regexp.MustCompile(`^/v1(?:beta)?/models/([a-z0-9][a-z0-9.\-]*):(?:generateContent|streamGenerateContent|embedContent|batchEmbedContents|countTokens)$`),
 	},
 	"custom": {keyHeader: "Authorization", anyQuery: true},
 }

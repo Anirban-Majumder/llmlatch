@@ -3,3 +3,5 @@
 /config.yaml
 *.key
 node_modules/
+/client/index.cjs
+/client/index.d.cts

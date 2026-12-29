@@ -142,8 +142,8 @@ func TestKeyPairs(t *testing.T) {
 	for name, token := range map[string]string{
 		"another app's key":         sign("vps."+strings.SplitN(otherSecret, ".", 2)[1], audience, time.Minute),
 		"another audience":          sign(secret, "https://elsewhere", time.Minute),
-		"valid for too long":        sign(secret, audience, time.Hour),
-		"expired":                   sign(secret, audience, -time.Minute),
+		"valid for too long":        signFor(t, secret, audience, time.Hour),
+		"expired":                   signFor(t, secret, audience, -time.Minute),
 		"HMAC with the public key":  testissuer.Sign(t, jwt.SigningMethodHS256, der, "", testissuer.Claims("llmlatch:vps", audience, nil)),
 		"RSA":                       testissuer.Sign(t, jwt.SigningMethodRS256, testissuer.Key, "", testissuer.Claims("llmlatch:vps", audience, nil)),
 		"an app that doesn't exist": sign("ghost."+strings.SplitN(secret, ".", 2)[1], audience, time.Minute),
@@ -154,6 +154,27 @@ func TestKeyPairs(t *testing.T) {
 	}
 	if _, _, err := GenerateKey("Not.Valid"); err == nil {
 		t.Error("a name that breaks the key format was accepted")
+	}
+}
+
+// signFor signs tokens that SignToken refuses to make.
+func signFor(t *testing.T, secret, audience string, life time.Duration) string {
+	t.Helper()
+	app, encoded, _ := strings.Cut(secret, ".")
+	der, _ := base64.RawURLEncoding.DecodeString(encoded)
+	key, err := x509.ParsePKCS8PrivateKey(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return testissuer.Sign(t, jwt.SigningMethodES256, key, "", testissuer.Claims("llmlatch:"+app, audience, c{"exp": time.Now().Add(life).Unix()}))
+}
+
+func TestSignTokenRefusesUselessTokens(t *testing.T) {
+	secret, _, _ := GenerateKey("vps")
+	for _, life := range []time.Duration{0, -time.Minute, 10 * time.Minute, time.Hour} {
+		if _, err := SignToken(secret, audience, life); err == nil {
+			t.Errorf("%s: no error", life)
+		}
 	}
 }
 

@@ -172,6 +172,7 @@ func TestOnlySharedEndpoints(t *testing.T) {
 		{"POST /ollama/api/create", 404, ""},
 		{"POST /anthropic/v1/messages?beta=true&x=1", 200, "/base/v1/messages?beta=true"},
 		{"POST /gemini/v1beta/models/gemini-3:streamGenerateContent?alt=sse&key=x", 200, "/base/v1beta/models/gemini-3:streamGenerateContent?alt=sse"},
+		{"POST /gemini/v1/models/gemini-3:generateContent", 200, "/base/v1/models/gemini-3:generateContent"},
 		{"POST /gemini/v1beta/models/gemini-3:batchGenerateContent", 404, ""},
 		{"POST /gemini/v1beta/models/openai/gpt:generateContent", 404, ""},
 		{"POST /gemini/v1beta/models/openai%2Fgpt:generateContent", 404, ""},

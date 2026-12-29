@@ -50,7 +50,7 @@ const getToken = () => new Promise((resolve, reject) => {
 });
 ```
 
-[Fly.io's documentation](https://docs.fly.io/security/openid-connect)
+The app's user must be allowed to open `/.fly/api`. [Fly.io's documentation](https://docs.fly.io/security/openid-connect)
 
 ## Google Cloud
 
@@ -67,7 +67,7 @@ For Cloud Run, Compute Engine and others with a service account. Use the account
 ```js
 const getToken = async () => {
   const url = 'http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/identity?audience=';
-  const response = await fetch(url + encodeURIComponent(AUDIENCE), { headers: { 'Metadata-Flavor': 'Google' } });
+  const response = await globalThis.fetch(url + encodeURIComponent(AUDIENCE), { headers: { 'Metadata-Flavor': 'Google' } });
   if (!response.ok) throw new Error(await response.text());
   return response.text();
 };
@@ -97,7 +97,7 @@ TOKEN=$(curl -s -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
 
 ## AWS
 
-Turn on [outbound identity federation](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_outbound.html) for your account, which gives you its issuer URL. Your code gets a token from the STS action `GetWebIdentityToken`.
+Turn on [outbound identity federation](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_outbound.html) for your account, which gives you its issuer URL, and allow the role to call `sts:GetWebIdentityToken`.
 
 ```yaml
 - name: my-lambda
@@ -105,6 +105,16 @@ Turn on [outbound identity federation](https://docs.aws.amazon.com/IAM/latest/Us
     issuer: <your account's issuer URL>
     claims:
       sub: arn:aws:iam::123456789012:role/my-lambda
+```
+
+```js
+import { GetWebIdentityTokenCommand, STSClient } from '@aws-sdk/client-sts';
+
+const sts = new STSClient({ region: process.env.AWS_REGION }); // the global endpoint does not offer this
+const getToken = async () => {
+  const command = new GetWebIdentityTokenCommand({ Audience: [AUDIENCE], SigningAlgorithm: 'RS256', DurationSeconds: 300 });
+  return (await sts.send(command)).WebIdentityToken;
+};
 ```
 
 ## Another platform with OpenID Connect

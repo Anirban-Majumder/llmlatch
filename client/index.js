@@ -16,7 +16,9 @@ export function latchFetch(getToken, { fetch: send = globalThis.fetch } = {}) {
   };
 }
 
-const LIFE = 300; // seconds; llmlatch refuses more than 600
+// Seconds. llmlatch refuses tokens that are valid for more than 600.
+const LIFE = 300;
+const CLOCK_SKEW = 60; // for apps whose clock is a bit fast
 const MARGIN = 60;
 
 /**
@@ -30,16 +32,11 @@ export function signedToken({ key, audience }) {
     const now = Math.floor(Date.now() / 1000);
     if (cached && cached.exp - MARGIN > now) return cached.token;
 
-    const dot = (key ?? '').trim().indexOf('.');
-    if (dot < 1 || !audience) {
-      throw new Error('llmlatch: signedToken needs the key from "llmlatch keygen" and the audience from the config');
-    }
-    const app = key.trim().slice(0, dot);
-    signer ??= crypto.subtle.importKey(
-      'pkcs8', decode(key.trim().slice(dot + 1)), { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign'],
-    );
+    const [app, encoded] = (key ?? '').trim().split('.');
+    if (!app || !encoded || !audience) throw new Error(`${HELP}: ${audience ? 'the key' : 'the audience'} is missing`);
+    signer ??= importKey(encoded);
     const exp = now + LIFE;
-    const body = [{ alg: 'ES256', typ: 'JWT' }, { iss: `llmlatch:${app}`, aud: audience, iat: now, exp }]
+    const body = [{ alg: 'ES256', typ: 'JWT' }, { iss: `llmlatch:${app}`, aud: audience, iat: now - CLOCK_SKEW, exp }]
       .map((part) => encode(new TextEncoder().encode(JSON.stringify(part))))
       .join('.');
     const signature = await crypto.subtle.sign(
@@ -49,6 +46,16 @@ export function signedToken({ key, audience }) {
     cached = { token, exp };
     return token;
   };
+}
+
+const HELP = 'llmlatch: signedToken needs the key from "llmlatch keygen" and the audience from the config';
+
+async function importKey(encoded) {
+  try {
+    return await crypto.subtle.importKey('pkcs8', decode(encoded), { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']);
+  } catch (cause) {
+    throw new Error(`${HELP}: the key is damaged, so copy it again without quotes`, { cause });
+  }
 }
 
 function encode(bytes) {

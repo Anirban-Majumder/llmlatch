@@ -40,9 +40,7 @@ Add --help to a command for its options.
 `
 
 func main() {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	err := run(ctx, os.Args[1:])
+	err := run(context.Background(), os.Args[1:])
 	if err != nil && !errors.Is(err, flag.ErrHelp) {
 		fmt.Fprintln(os.Stderr, "llmlatch:", err)
 		os.Exit(1)
@@ -79,13 +77,11 @@ func run(ctx context.Context, args []string) error {
 		if err := fs.Parse(args); err != nil {
 			return err
 		}
-		if action == "install" {
-			if _, err := config.Load(*configFile); err != nil {
-				return err
-			}
-		}
 		return setup.Service(action, *configFile, os.Stdout)
 	case "where":
+		if err := fs.Parse(args); err != nil {
+			return err
+		}
 		fmt.Println(*configFile)
 		return nil
 	case "keygen":
@@ -113,6 +109,9 @@ func currentVersion() string {
 }
 
 func serve(ctx context.Context, configFile string) error {
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
 	// Easy to read in a terminal, easy to search in a log collector.
 	if s, err := os.Stdout.Stat(); err == nil && s.Mode()&os.ModeCharDevice != 0 {
 		slog.SetDefault(slog.New(slog.NewTextHandler(os.Stdout, nil)))
@@ -214,16 +213,10 @@ func check(ctx context.Context, configFile string) error {
 	}
 	report("login providers and keys", err)
 
-	client := &http.Client{Timeout: 5 * time.Second}
 	for _, s := range cfg.Services {
-		_, err := s.Key()
-		if err == nil {
-			var res *http.Response
-			if res, err = client.Get(s.Upstream); err == nil {
-				res.Body.Close()
-			}
-		}
-		report("service "+s.Name+" at "+s.Upstream, err)
+		probe, cancel := context.WithTimeout(ctx, 10*time.Second)
+		report("service "+s.Name+" at "+s.Upstream, proxy.Probe(probe, s))
+		cancel()
 	}
 	if problems > 0 {
 		return fmt.Errorf("%d problem(s) found", problems)
@@ -254,7 +247,7 @@ Give this to the app as LLMLATCH_KEY. It is secret, and shown only once:
 func token(args []string) error {
 	fs := flag.NewFlagSet("token", flag.ContinueOnError)
 	audience := fs.String("audience", "", "the audience in the llmlatch config")
-	life := fs.Duration("life", 5*time.Minute, "how long the token is valid, at most 10m")
+	life := fs.Duration("life", 5*time.Minute, "how long the token is valid, at most 9m")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}

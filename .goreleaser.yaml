@@ -14,8 +14,11 @@ archives:
     format_overrides:
       - goos: windows
         formats: [zip]
+    builds_info: { owner: root, group: root }
     files: [LICENSE, README.md, config.example.yaml, packaging/*]
 checksum:
   name_template: checksums.txt
+release:
+  prerelease: auto # a tag such as v1.0.0-rc.1 must not become "latest"
 changelog:
   use: github-native

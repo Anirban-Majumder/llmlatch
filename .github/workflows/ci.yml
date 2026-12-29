@@ -29,7 +29,7 @@ jobs:
         env: { LLMLATCH_NEED_NGINX: "1" }
       - run: npm test
         working-directory: client
-      - run: shellcheck install.sh test/e2e.sh
+      - run: shellcheck install.sh test/*.sh
 
   vulnerabilities:
     runs-on: ubuntu-latest
@@ -56,6 +56,11 @@ jobs:
         with: { node-version: 24 }
       - uses: goreleaser/goreleaser-action@v7
         with: { version: "~> v2", args: release --snapshot --clean }
+      - name: Test the installer in clean containers
+        run: |
+          for image in debian:stable-slim alpine:latest; do
+            docker run --rm -v "$PWD:/src:ro" "$image" sh /src/test/install.sh
+          done
       - name: Install Ollama and a small model
         run: |
           curl -fsSL https://ollama.com/install.sh | sh

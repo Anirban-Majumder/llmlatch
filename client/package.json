@@ -1,6 +1,6 @@
 {
   "name": "llmlatch",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Call your own LLM server through llmlatch from any JavaScript app or LLM SDK",
   "license": "MIT",
   "author": "Anirban Majumder",
@@ -10,17 +10,43 @@
     "url": "git+https://github.com/Anirban-Majumder/llmlatch.git",
     "directory": "client"
   },
-  "keywords": ["llm", "ollama", "vercel", "oidc", "ai-sdk", "openai", "self-hosted"],
+  "keywords": [
+    "llm",
+    "ollama",
+    "vercel",
+    "oidc",
+    "ai-sdk",
+    "openai",
+    "self-hosted"
+  ],
   "type": "module",
+  "main": "./index.cjs",
+  "types": "./index.d.ts",
   "exports": {
     ".": {
-      "types": "./index.d.ts",
-      "default": "./index.js"
+      "import": {
+        "types": "./index.d.ts",
+        "default": "./index.js"
+      },
+      "require": {
+        "types": "./index.d.cts",
+        "default": "./index.cjs"
+      }
     }
   },
-  "types": "./index.d.ts",
-  "files": ["index.js", "index.d.ts"],
+  "files": [
+    "index.js",
+    "index.cjs",
+    "index.d.ts",
+    "index.d.cts"
+  ],
   "sideEffects": false,
-  "engines": { "node": ">=20" },
-  "scripts": { "test": "node --test" }
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "node build.js",
+    "prepack": "npm run build",
+    "test": "npm run build && node --test"
+  }
 }

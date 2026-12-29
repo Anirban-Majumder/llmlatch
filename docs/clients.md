@@ -14,7 +14,7 @@ npm install llmlatch
 import { getVercelOidcToken } from '@vercel/oidc';
 import { latchFetch } from 'llmlatch';
 
-const fetch = latchFetch(() => getVercelOidcToken({ audience: 'https://llm.example.com' }));
+const llmFetch = latchFetch(() => getVercelOidcToken({ audience: 'https://llm.example.com' }));
 ```
 
 The project must have "Secure backend access with OIDC federation" turned on under Settings, Security. Older projects may have it off. Redeploy after turning it on.
@@ -24,7 +24,7 @@ The project must have "Secure backend access with OIDC federation" turned on und
 ```ts
 import { latchFetch, signedToken } from 'llmlatch';
 
-const fetch = latchFetch(signedToken({ key: process.env.LLMLATCH_KEY, audience: 'https://llm.example.com' }));
+const llmFetch = latchFetch(signedToken({ key: process.env.LLMLATCH_KEY, audience: 'https://llm.example.com' }));
 ```
 
 **Another platform:** pass a function that returns its token. [Examples](platforms.md)
@@ -40,7 +40,7 @@ The URL is `https://<your URL>/<service name>`, followed by what the SDK expects
 ```ts
 import OpenAI from 'openai';
 
-const llm = new OpenAI({ baseURL: 'https://llm.example.com/ollama/v1', apiKey: 'unused', fetch });
+const llm = new OpenAI({ baseURL: 'https://llm.example.com/ollama/v1', apiKey: 'unused', fetch: llmFetch });
 ```
 
 **AI SDK**
@@ -48,7 +48,7 @@ const llm = new OpenAI({ baseURL: 'https://llm.example.com/ollama/v1', apiKey: '
 ```ts
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 
-const ollama = createOpenAICompatible({ name: 'ollama', baseURL: 'https://llm.example.com/ollama/v1', fetch });
+const ollama = createOpenAICompatible({ name: 'ollama', baseURL: 'https://llm.example.com/ollama/v1', fetch: llmFetch });
 // generateText({ model: ollama('llama3.2'), prompt: 'Hello' })
 ```
 
@@ -57,7 +57,18 @@ const ollama = createOpenAICompatible({ name: 'ollama', baseURL: 'https://llm.ex
 ```ts
 import { createGoogleGenerativeAI } from '@ai-sdk/google';
 
-const google = createGoogleGenerativeAI({ baseURL: 'https://llm.example.com/gemini/v1beta', apiKey: 'unused', fetch });
+const google = createGoogleGenerativeAI({ baseURL: 'https://llm.example.com/gemini/v1beta', apiKey: 'unused', fetch: llmFetch });
+```
+
+**Google Gen AI SDK**, through a gateway
+
+```ts
+import { GoogleGenAI } from '@google/genai';
+
+const gemini = new GoogleGenAI({
+  apiKey: 'unused',
+  httpOptions: { baseUrl: 'https://llm.example.com/gemini', fetch: llmFetch },
+});
 ```
 
 **Ollama**
@@ -65,7 +76,7 @@ const google = createGoogleGenerativeAI({ baseURL: 'https://llm.example.com/gemi
 ```ts
 import { Ollama } from 'ollama';
 
-const ollama = new Ollama({ host: 'https://llm.example.com/ollama', fetch });
+const ollama = new Ollama({ host: 'https://llm.example.com/ollama', fetch: llmFetch });
 ```
 
 **Anthropic**
@@ -73,7 +84,7 @@ const ollama = new Ollama({ host: 'https://llm.example.com/ollama', fetch });
 ```ts
 import Anthropic from '@anthropic-ai/sdk';
 
-const claude = new Anthropic({ baseURL: 'https://llm.example.com/ollama', apiKey: 'unused', fetch });
+const claude = new Anthropic({ baseURL: 'https://llm.example.com/ollama', apiKey: 'unused', fetch: llmFetch });
 ```
 
 ## Python
@@ -94,7 +105,7 @@ def signed_token(key, audience):
 
     def get_token():
         now = int(time.time())
-        claims = {"iss": f"llmlatch:{app}", "aud": audience, "iat": now, "exp": now + 300}
+        claims = {"iss": f"llmlatch:{app}", "aud": audience, "iat": now - 60, "exp": now + 300}
         return jwt.encode(claims, private_key, algorithm="ES256")
 
     return get_token
@@ -120,4 +131,4 @@ Send a JWT as `Authorization: Bearer`, `x-api-key` or `x-goog-api-key`. For a ke
 
 - `data` is a P-256 private key: PKCS #8, encoded as base64url
 - the algorithm is `ES256`
-- the claims are `iss` (`llmlatch:<name>`), `aud` (your audience), `iat` and `exp`, at most 10 minutes later
+- the claims are `iss` (`llmlatch:<name>`), `aud` (your audience), `iat` and `exp`, at most 10 minutes later. Set `iat` a minute back, in case your clock is fast

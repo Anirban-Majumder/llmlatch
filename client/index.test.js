@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { generateKeyPairSync, verify } from 'node:crypto';
 import { test } from 'node:test';
+import { createRequire } from 'node:module';
 import { latchFetch, signedToken } from './index.js';
 
 const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
@@ -13,7 +14,8 @@ test('signedToken creates a token that the public key verifies', async () => {
   const { iss, aud, iat, exp } = JSON.parse(Buffer.from(claims, 'base64url'));
   assert.equal(iss, 'llmlatch:my-app');
   assert.equal(aud, 'https://llm.example.com');
-  assert.equal(exp - iat, 300);
+  assert.equal(exp - iat, 360);
+  assert.ok(iat < Date.now() / 1000 - 50, "a fast clock must not make the token look like it is from the future");
   assert.ok(verify('sha256', Buffer.from(`${header}.${claims}`),
     { key: publicKey, dsaEncoding: 'ieee-p1363' }, Buffer.from(signature, 'base64url')));
 });
@@ -30,7 +32,9 @@ test('signedToken reuses a token and replaces it before it expires', async (t) =
 
 test('signedToken explains a missing key', async () => {
   await assert.rejects(signedToken({ key: undefined, audience: 'a' })(), /llmlatch keygen/);
-  await assert.rejects(signedToken({ key, audience: '' })(), /audience/);
+  await assert.rejects(signedToken({ key, audience: '' })(), /audience is missing/);
+  await assert.rejects(signedToken({ key: `"${key}"`, audience: 'a' })(), /damaged/);
+  await assert.rejects(signedToken({ key: key.slice(0, -9), audience: 'a' })(), /damaged/);
 });
 
 test('latchFetch replaces the API key and keeps everything else', async () => {
@@ -46,4 +50,10 @@ test('latchFetch replaces the API key and keeps everything else', async () => {
   }
   await fetch(new Request('https://llm.example.com', { headers: { a: '1', 'x-api-key': 'x' } }));
   assert.deepEqual([...seen.init.headers], [['a', '1'], ['authorization', 'Bearer token-4']]);
+});
+
+test('the CommonJS version works too', async () => {
+  const commonjs = createRequire(import.meta.url)('./index.cjs');
+  assert.deepEqual(Object.keys(commonjs), ['latchFetch', 'signedToken']);
+  assert.match(await commonjs.signedToken({ key, audience: 'a' })(), /^eyJ/);
 });

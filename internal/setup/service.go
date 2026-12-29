@@ -6,12 +6,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"os/user"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
+
+	"github.com/Anirban-Majumder/llmlatch/internal/config"
 )
 
 // The background service belongs to the current user: a systemd user unit on
@@ -19,36 +23,35 @@ import (
 
 const label = "llmlatch"
 
-// Service installs, removes or shows the background service.
-func Service(action, configFile string, out io.Writer) error {
-	var m manager
+// Supported reports why there is no background service here, or nil.
+func Supported() error {
 	switch runtime.GOOS {
 	case "linux":
 		if _, err := exec.LookPath("systemctl"); err != nil {
 			return errors.New("this needs systemd; run \"llmlatch serve\" from your own service manager instead")
 		}
-		m = systemd{}
+		return nil
 	case "darwin":
+		return nil
+	}
+	return fmt.Errorf("there is no background service for %s yet; use Docker, or run \"llmlatch serve\" at startup", runtime.GOOS)
+}
+
+// Service installs, removes or shows the background service.
+func Service(action, configFile string, out io.Writer) error {
+	if err := Supported(); err != nil {
+		return err
+	}
+	var m manager = systemd{}
+	if runtime.GOOS == "darwin" {
 		m = launchd{}
-	default:
-		return fmt.Errorf("background service is not supported on %s; use Docker, or run \"llmlatch serve\" at startup", runtime.GOOS)
 	}
 	switch action {
 	case "install":
-		exe, err := os.Executable()
-		if err != nil {
+		if err := install(m, configFile); err != nil {
 			return err
 		}
-		if exe, err = filepath.EvalSymlinks(exe); err != nil {
-			return err
-		}
-		if configFile, err = filepath.Abs(configFile); err != nil {
-			return err
-		}
-		if err := m.install(exe, configFile); err != nil {
-			return err
-		}
-		fmt.Fprintf(out, "llmlatch is running in the background.\nLogs: %s\n", m.logs())
+		fmt.Fprintf(out, "llmlatch is running in the background, and starts again %s.\nLogs: %s\n", m.starts(), m.logs())
 		return nil
 	case "uninstall":
 		if err := m.uninstall(); err != nil {
@@ -62,16 +65,79 @@ func Service(action, configFile string, out io.Writer) error {
 	return errors.New("usage: llmlatch service install | uninstall | status")
 }
 
+// install also updates and restarts a running service. It only reports success
+// once llmlatch really answers.
+func install(m manager, configFile string) error {
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	if exe, err = filepath.EvalSymlinks(exe); err != nil {
+		return err
+	}
+	if configFile, err = filepath.Abs(configFile); err != nil {
+		return err
+	}
+	cfg, err := config.Load(configFile)
+	if err != nil {
+		return err
+	}
+	for _, s := range cfg.Services {
+		if s.KeyEnv != "" {
+			return fmt.Errorf("service %s: the background service cannot see the variable %s; save the key in a file and use key_file", s.Name, s.KeyEnv)
+		}
+		if _, err := s.Key(); err != nil {
+			return err
+		}
+	}
+	if err := m.stop(); err != nil {
+		return err
+	}
+	l, err := net.Listen("tcp", cfg.Listen)
+	if err != nil {
+		return fmt.Errorf("another program is using %s; stop it, or change listen in the config", cfg.Listen)
+	}
+	l.Close()
+	if err := m.start(exe, configFile); err != nil {
+		return err
+	}
+	if !answers(cfg.Listen, 25*time.Second) {
+		return fmt.Errorf("it was installed, but does not start. The end of its log:\n\n%s\n\nMore: %s", m.recent(), m.logs())
+	}
+	return nil
+}
+
+func answers(address string, limit time.Duration) bool {
+	host, port, _ := net.SplitHostPort(address)
+	if ip := net.ParseIP(host); host == "" || (ip != nil && ip.IsUnspecified()) {
+		host = "127.0.0.1"
+	}
+	for end := time.Now().Add(limit); time.Now().Before(end); time.Sleep(200 * time.Millisecond) {
+		if c, err := net.DialTimeout("tcp", net.JoinHostPort(host, port), time.Second); err == nil {
+			c.Close()
+			return true
+		}
+	}
+	return false
+}
+
 type manager interface {
-	install(exe, configFile string) error
+	stop() error
+	start(exe, configFile string) error
 	uninstall() error
 	status(io.Writer) error
-	logs() string
+	starts() string // when it starts by itself
+	logs() string   // the command that shows the log
+	recent() string // the end of the log
 }
 
 func run(name string, args ...string) error {
 	if b, err := exec.Command(name, args...).CombinedOutput(); err != nil {
-		return fmt.Errorf("%s %s: %w\n%s", name, strings.Join(args, " "), err, bytes.TrimSpace(b))
+		hint := ""
+		if name == "systemctl" && bytes.Contains(b, []byte("bus")) {
+			hint = "\nLog in as this user directly, not through su or sudo, and try again."
+		}
+		return fmt.Errorf("%s %s: %w\n%s%s", name, strings.Join(args, " "), err, bytes.TrimSpace(b), hint)
 	}
 	return nil
 }
@@ -108,7 +174,12 @@ WantedBy=default.target
 `
 }
 
-func (s systemd) install(exe, configFile string) error {
+func (systemd) stop() error {
+	exec.Command("systemctl", "--user", "stop", label).Run() // fails when it was never installed
+	return nil
+}
+
+func (s systemd) start(exe, configFile string) error {
 	file, err := s.file()
 	if err != nil {
 		return err
@@ -153,7 +224,14 @@ func (systemd) status(out io.Writer) error {
 	return err
 }
 
+func (systemd) starts() string { return "when this machine does" }
+
 func (systemd) logs() string { return "journalctl --user -u " + label + " -f" }
+
+func (systemd) recent() string {
+	b, _ := exec.Command("journalctl", "--user", "-u", label, "-n", "8", "-o", "cat", "--no-pager").CombinedOutput()
+	return string(bytes.TrimSpace(b))
+}
 
 type launchd struct{}
 
@@ -187,7 +265,21 @@ func plist(exe, configFile, log string) string {
 
 func domain() string { return fmt.Sprintf("gui/%d", os.Getuid()) }
 
-func (l launchd) install(exe, configFile string) error {
+// stop also waits for the old process to go. launchd refuses to start a job
+// whose previous run is still finishing its last requests.
+func (launchd) stop() error {
+	job := domain() + "/" + label
+	exec.Command("launchctl", "bootout", job).Run() // fails when it is not running
+	for range 400 {
+		if exec.Command("launchctl", "print", job).Run() != nil {
+			return nil
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return errors.New("the running llmlatch does not stop; try again in a minute")
+}
+
+func (l launchd) start(exe, configFile string) error {
 	file, log, err := l.paths()
 	if err != nil {
 		return err
@@ -198,8 +290,10 @@ func (l launchd) install(exe, configFile string) error {
 	if err := os.WriteFile(file, []byte(plist(exe, configFile, log)), 0o644); err != nil {
 		return err
 	}
-	run("launchctl", "bootout", domain()+"/"+label) // fails when it is not running yet
-	return run("launchctl", "bootstrap", domain(), file)
+	if err := run("launchctl", "bootstrap", domain(), file); err != nil {
+		return fmt.Errorf("%w\nmacOS only starts it for a user who is logged in on the Mac's own screen", err)
+	}
+	return nil
 }
 
 func (l launchd) uninstall() error {
@@ -207,7 +301,7 @@ func (l launchd) uninstall() error {
 	if err != nil {
 		return err
 	}
-	if err := run("launchctl", "bootout", domain()+"/"+label); err != nil {
+	if err := l.stop(); err != nil {
 		return err
 	}
 	return os.Remove(file)
@@ -217,6 +311,14 @@ func (launchd) status(out io.Writer) error {
 	b, _ := exec.Command("launchctl", "print", domain()+"/"+label).CombinedOutput()
 	_, err := out.Write(b)
 	return err
+}
+
+func (launchd) starts() string { return "when you log in" }
+
+func (l launchd) recent() string {
+	_, log, _ := l.paths()
+	b, _ := exec.Command("tail", "-n", "8", log).CombinedOutput()
+	return string(bytes.TrimSpace(b))
 }
 
 func (l launchd) logs() string {

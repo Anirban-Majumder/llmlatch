@@ -12,7 +12,7 @@ go test -race ./...            # includes tests behind a real Nginx, if it is in
 go run . serve --config config.yaml
 ```
 
-`test/e2e.sh` installs a release build, runs it as a background service and calls it like an app would. It changes the machine it runs on, so leave it to CI or use a virtual machine.
+`test/install.sh` tests the installer, and is meant for a throwaway container. `test/e2e.sh` installs a release build, runs it as a background service and calls it like an app would. It changes the machine it runs on, so leave it to CI or use a virtual machine.
 
 ## Where things are
 
@@ -34,5 +34,5 @@ go run . serve --config config.yaml
 ## Releasing
 
 1. Set the version in `client/package.json` and merge it.
-2. Push a tag such as `v0.1.0`. GitHub Actions builds the binaries and the Docker image.
+2. Push the matching tag, such as `v0.2.0`. GitHub Actions builds the binaries and the Docker image.
 3. Run `npm publish` in `client`.

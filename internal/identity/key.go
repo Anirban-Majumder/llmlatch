@@ -24,6 +24,8 @@ const (
 	keyIssuer = "llmlatch:"
 	// maxKeyTokenLife limits how long a leaked token is useful.
 	maxKeyTokenLife = 10 * time.Minute
+	// clockSkew is how far iat is set back, for apps whose clock is a bit fast.
+	clockSkew = time.Minute
 )
 
 func (v *Verifier) addKey(audience, app, encoded string) error {
@@ -95,8 +97,11 @@ func SignToken(secret, audience string, life time.Duration) (string, error) {
 	if err != nil {
 		return "", errors.New("that is not a key from \"llmlatch keygen\"")
 	}
+	if life <= 0 || life > maxKeyTokenLife-clockSkew {
+		return "", fmt.Errorf("a token can be valid for at most %s", maxKeyTokenLife-clockSkew)
+	}
 	now := time.Now()
 	return jwt.NewWithClaims(jwt.SigningMethodES256, jwt.MapClaims{
-		"iss": keyIssuer + app, "aud": audience, "iat": now.Unix(), "exp": now.Add(life).Unix(),
+		"iss": keyIssuer + app, "aud": audience, "iat": now.Add(-clockSkew).Unix(), "exp": now.Add(life).Unix(),
 	}).SignedString(key)
 }

@@ -19,7 +19,7 @@ On a platform without an identity service, sign tokens with a key from `llmlatch
 ```ts
 import { latchFetch, signedToken } from 'llmlatch';
 
-const fetch = latchFetch(signedToken({ key: process.env.LLMLATCH_KEY, audience: 'https://llm.example.com' }));
+const llmFetch = latchFetch(signedToken({ key: process.env.LLMLATCH_KEY, audience: 'https://llm.example.com' }));
 ```
 
 [Other SDKs and platforms](https://github.com/Anirban-Majumder/llmlatch/blob/main/docs/clients.md)

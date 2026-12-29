@@ -80,7 +80,7 @@ const llm = new OpenAI({
 ```ts
 import { latchFetch, signedToken } from 'llmlatch';
 
-const fetch = latchFetch(signedToken({ key: process.env.LLMLATCH_KEY, audience: 'https://llm.example.com' }));
+const llmFetch = latchFetch(signedToken({ key: process.env.LLMLATCH_KEY, audience: 'https://llm.example.com' }));
 ```
 
 Fly.io, Google Cloud, GitHub Actions and AWS have their own identity, so they don't need a key. [Setup for each platform](docs/platforms.md)
@@ -96,7 +96,7 @@ Anything that accepts a custom `fetch` works the same way. For the AI SDK:
 ```ts
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 
-const ollama = createOpenAICompatible({ name: 'ollama', baseURL: 'https://llm.example.com/ollama/v1', fetch });
+const ollama = createOpenAICompatible({ name: 'ollama', baseURL: 'https://llm.example.com/ollama/v1', fetch: llmFetch });
 ```
 
 [Examples for every SDK, Python and curl](docs/clients.md)
@@ -171,7 +171,7 @@ services:                              # what they may use
 <tr><td nowrap><b>A server</b></td><td><a href="packaging/llmlatch.service">Locked-down systemd service</a></td></tr>
 </table>
 
-To update, run the install command again. To remove it, run `llmlatch service uninstall`, then delete the binary and the file that `llmlatch where` prints.
+To update, run the install command again. To remove it, run `llmlatch service uninstall`, then delete the binary and the folder with the file that `llmlatch where` prints.
 
 ## Questions
 

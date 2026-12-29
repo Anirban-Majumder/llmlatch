@@ -124,7 +124,7 @@ func TestBadAnswers(t *testing.T) {
 	if _, _, err := wizardRun(t, "", "--server", "http://127.0.0.1:1", "--type", "openai"); err == nil {
 		t.Error("no error when the input ends early")
 	}
-	if _, _, err := wizardRun(t, "", "--server", "http://x", "--type", "openai", "--vercel-team", "a", "--vercel-team-id", "wrong", "--url", "https://x"); err == nil || !strings.Contains(err.Error(), "team_id") {
+	if _, _, err := wizardRun(t, "", "--server", "http://x", "--type", "openai", "--vercel-team", "a", "--vercel-team-id", "wrong", "--url", "https://x"); err == nil || !strings.Contains(err.Error(), "team_") {
 		t.Errorf("wrong team ID: %v", err)
 	}
 	file := filepath.Join(t.TempDir(), "c.yaml")
@@ -147,5 +147,63 @@ func TestServiceFilesSurviveOddPaths(t *testing.T) {
 	}
 	if err := xml.Unmarshal([]byte(plist(odd, "/c", "/l")), &p); err != nil || p.Args[0] != odd || p.Args[3] != "/c" {
 		t.Errorf("%v %q", err, p.Args)
+	}
+}
+
+func TestWrongAnswersAreAskedAgain(t *testing.T) {
+	t.Setenv("PATH", "")
+	knownServers = nil
+	c, out, err := wizardRun(t, strings.Join([]string{
+		"ftp://x", "localhost:11434/v1", // server
+		"1", "not a team", "https://vercel.com/acme/site", "acme", "team_1", "web, api ,", // Vercel
+		"3", "http://llm.example.com", "llm.example.com/path", "llm.example.com", // reach
+	}, "\n")+"\n")
+	if err != nil {
+		t.Fatal(err, out)
+	}
+	v := c.Apps[0].Vercel
+	if c.Services[0].Upstream != "http://localhost:11434" || v.Team != "acme" || strings.Join(v.Projects, "|") != "web|api" || c.Audience != "https://llm.example.com" {
+		t.Errorf("%+v %+v %s", c.Services[0], v, c.Audience)
+	}
+}
+
+func TestForceKeepsTheOldConfigUntilTheNewOneWorks(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "c.yaml")
+	os.WriteFile(file, []byte("mine"), 0o600)
+	if err := writeConfig(file, "listen: nonsense"); err == nil {
+		t.Error("a broken config was accepted")
+	}
+	if b, _ := os.ReadFile(file); string(b) != "mine" {
+		t.Errorf("the old config is now %q", b)
+	}
+	if err := Init(t.Context(), []string{"--force", "--config", file, "--server", "x:1", "--key", "--url", "https://x"}, strings.NewReader(""), io.Discard); err != nil {
+		t.Error(err)
+	}
+	if _, err := config.Load(file); err != nil {
+		t.Error(err)
+	}
+	if left, _ := filepath.Glob(filepath.Dir(file) + "/.config-*"); len(left) > 0 {
+		t.Errorf("left behind: %v", left)
+	}
+}
+
+func TestPrintedStepsFitTheSetup(t *testing.T) {
+	t.Setenv("PATH", "")
+	for kind, want := range map[string][]string{
+		"openai":    {"new OpenAI(", "https://x/llm/v1'"},
+		"anthropic": {"new Anthropic(", "https://x/anthropic'"},
+		"gemini":    {"createGoogleGenerativeAI(", "https://x/gemini/v1beta'"},
+	} {
+		_, out, err := wizardRun(t, "", "--server", "x:1", "--type", kind, "--key", "--url", "https://x", "--reach", "funnel", "--listen", "0.0.0.0:9000")
+		if err != nil {
+			t.Fatal(err)
+		}
+		exe, _ := os.Executable()
+		// The test binary is not on the PATH, and the config is not in its usual place.
+		for _, w := range append(want, shellQuote(exe)+" check --config ", "Install Tailscale", "tcp://127.0.0.1:9000") {
+			if !strings.Contains(out, w) {
+				t.Errorf("%s: output lacks %q:\n%s", kind, w, out)
+			}
+		}
 	}
 }

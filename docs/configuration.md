@@ -55,7 +55,7 @@ Each app has a `name` and exactly one of these:
 | `openai` | `/v1/` `chat/completions`, `completions`, `responses`, `embeddings`, `images/generations`, `audio/speech`, `audio/transcriptions`, `models` |
 | `ollama` | `/api/` `chat`, `generate`, `embed`, `embeddings`, `show`, `tags`, `version`; `/v1/` `chat/completions`, `completions`, `responses`, `embeddings`, `messages`, `models` |
 | `anthropic` | `/v1/` `messages`, `messages/count_tokens`, `models` |
-| `gemini` | `/v1beta/models/<model>:` `generateContent`, `streamGenerateContent`, `embedContent`, `batchEmbedContents`, `countTokens` |
+| `gemini` | `/v1beta/models/<model>:` and `/v1/models/<model>:` `generateContent`, `streamGenerateContent`, `embedContent`, `batchEmbedContents`, `countTokens` |
 | `custom` | only what `allow` lists |
 
 WebSocket APIs, such as realtime voice, are not supported.
@@ -75,15 +75,30 @@ They apply to each app separately, and to each project of a `vercel` app. `0` me
 | `concurrent` | `0` | Requests running at the same time. Useful for a single GPU. |
 | `max_body_mb` | `32` | |
 
+## Running in the background
+
+`llmlatch service install` runs it as your user: with systemd on Linux, where it starts with the machine, and with launchd on macOS, where it starts when you log in. Run the same command again after changing the config or updating. It cannot see variables from your shell, so use `key_file` instead of `key_env`.
+
+For a server, [packaging/llmlatch.service](../packaging/llmlatch.service) is a system service that is isolated much further. A Mac that nobody logs in to needs a [LaunchDaemon](https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPSystemStartup/Chapters/CreatingLaunchdJobs.html) that runs `llmlatch serve`.
+
 ## Docker
+
+Create the config first. This runs the setup wizard and writes `config.yaml` to the current folder:
+
+```sh
+docker run -it --rm --user "$(id -u):$(id -g)" -v "$PWD:/config" ghcr.io/anirban-majumder/llmlatch \
+  init --config /config/config.yaml --listen 0.0.0.0:8484 --server http://host.docker.internal:11434
+```
+
+Skip the steps it prints for starting llmlatch, and run this instead:
 
 ```sh
 docker run -d --name llmlatch --restart unless-stopped \
-  --user "$(id -u)" \
+  --user "$(id -u):$(id -g)" \
   -p 127.0.0.1:8484:8484 \
   --add-host host.docker.internal:host-gateway \
-  -v "$PWD/config.yaml:/etc/llmlatch/config.yaml:ro" \
+  -v "$PWD:/config:ro" -e LLMLATCH_CONFIG=/config/config.yaml \
   ghcr.io/anirban-majumder/llmlatch
 ```
 
-In the config, set `listen: 0.0.0.0:8484`, and use `host.docker.internal` instead of `127.0.0.1` for an LLM server on the host. On Linux, that server must also listen on the Docker network; for Ollama, set `OLLAMA_HOST=0.0.0.0` and keep port 11434 closed in your firewall.
+`host.docker.internal` is your machine. On Linux, the LLM server must also listen on the Docker network; for Ollama, set `OLLAMA_HOST=0.0.0.0` and keep port 11434 closed in your firewall. If the server needs a key, save it next to the config and set `key_file: /config/ollama.key`.
