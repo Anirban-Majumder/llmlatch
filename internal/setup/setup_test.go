@@ -113,6 +113,13 @@ func TestFlagsNeedNoAnswers(t *testing.T) {
 	}
 }
 
+func TestUnreachableServerIsMentioned(t *testing.T) {
+	c, out, err := wizardRun(t, "", "--server", "http://127.0.0.1:1", "--key", "--url", "https://llm.example.com")
+	if err != nil || c.Services[0].Type != "openai" || !strings.Contains(out, "Could not recognize") {
+		t.Errorf("%v\n%s", err, out)
+	}
+}
+
 func TestBadAnswers(t *testing.T) {
 	if _, _, err := wizardRun(t, "", "--server", "http://127.0.0.1:1", "--type", "openai"); err == nil {
 		t.Error("no error when the input ends early")

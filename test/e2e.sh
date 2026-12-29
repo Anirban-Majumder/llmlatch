@@ -113,6 +113,26 @@ PY
     "$tmp/venv/bin/python" "$tmp/app.py"
 fi
 
+if [ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]; then
+    step "GitHub's built-in identity"
+    cp "$config" "$tmp/config.yaml"
+    github_status() {
+        awk -v repo="$1" '{ print } /^apps:/ {
+            print "  - name: workflow\n    oidc:\n      issuer: https://token.actions.githubusercontent.com"
+            print "      claims:\n        repository: " repo
+        }' "$tmp/config.yaml" >"$config"
+        llmlatch service install >/dev/null
+        wait_for $base/
+        curl -s -o "$tmp/body" -w '%{http_code}' -H "Authorization: Bearer $github_token" $base/ollama/v1/models || true
+    }
+    github_token=$(curl -s -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+        "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$audience" | jq -r .value)
+    [ "$(github_status "$GITHUB_REPOSITORY")" = 200 ] || fail "this repository was refused"
+    [ "$(github_status someone/else)" = 000 ] || fail "another repository's rule let us in"
+    cp "$tmp/config.yaml" "$config"
+    echo "ok   only the right repository gets in"
+fi
+
 step "Update in place, and keep the config"
 sh <"$root/install.sh" | tee "$tmp/update.txt"
 grep -q "Keeping your config" "$tmp/update.txt" || fail "the config was not kept"

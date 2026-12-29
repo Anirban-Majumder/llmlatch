@@ -112,6 +112,8 @@ func (o *options) ask(ctx context.Context, w *wizard) error {
 		o.kind = "openai"
 		if kind, needsKey, ok := probe(ctx, o.server); ok {
 			o.kind, o.needsKey = kind, needsKey
+		} else {
+			w.say("Could not recognize an LLM server at %s. Assuming it has an OpenAI-compatible API;\nif not, change type in the config.", o.server)
 		}
 	}
 	if o.name == "" {

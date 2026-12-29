@@ -5,7 +5,7 @@
 | [Vercel](#vercel) | built-in identity | yes |
 | [Fly.io](#flyio) | built-in identity | no |
 | [Google Cloud](#google-cloud) | built-in identity | no |
-| [GitHub Actions](#github-actions) | built-in identity | no |
+| [GitHub Actions](#github-actions) | built-in identity | yes |
 | [AWS](#aws) | built-in identity | no |
 | [Everything else](#everything-else) | a key from `llmlatch keygen` | yes |
 
