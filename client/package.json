@@ -1,0 +1,26 @@
+{
+  "name": "llmlatch",
+  "version": "0.1.0",
+  "description": "Call your own LLM server through llmlatch from any JavaScript app or LLM SDK",
+  "license": "MIT",
+  "author": "Anirban Majumder",
+  "homepage": "https://github.com/Anirban-Majumder/llmlatch#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Anirban-Majumder/llmlatch.git",
+    "directory": "client"
+  },
+  "keywords": ["llm", "ollama", "vercel", "oidc", "ai-sdk", "openai", "self-hosted"],
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    }
+  },
+  "types": "./index.d.ts",
+  "files": ["index.js", "index.d.ts"],
+  "sideEffects": false,
+  "engines": { "node": ">=20" },
+  "scripts": { "test": "node --test" }
+}

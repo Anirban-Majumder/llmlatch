@@ -1,0 +1,12 @@
+{
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@ai-sdk/openai-compatible": "^3.0.112",
+    "@anthropic-ai/sdk": "latest",
+    "ai": "^7.1.20",
+    "llmlatch": "file:../../client",
+    "ollama": "^0.6.4",
+    "openai": "^7.82.1"
+  }
+}

@@ -1,0 +1,6 @@
+.git
+.github
+client
+docs
+dist
+*.md

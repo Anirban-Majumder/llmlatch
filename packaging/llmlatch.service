@@ -1,0 +1,56 @@
+# For servers. "llmlatch service install" is easier and needs no root, but this
+# system service is isolated much further from the rest of the machine.
+#
+#   sudo install -m 0755 llmlatch /usr/local/bin/llmlatch
+#   sudo install -D -m 0644 config.yaml /etc/llmlatch/config.yaml
+#   sudo install -m 0644 llmlatch.service /etc/systemd/system/
+#   sudo systemctl enable --now llmlatch
+#
+# If an LLM server needs a key, store it as root in /etc/llmlatch/<name>.key
+# (mode 0600), uncomment LoadCredential below, and set in the config:
+#   key_file: ${CREDENTIALS_DIRECTORY}/<name>
+[Unit]
+Description=llmlatch, shares local LLM servers with your apps
+Documentation=https://github.com/Anirban-Majumder/llmlatch
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/llmlatch serve --config /etc/llmlatch/config.yaml
+#LoadCredential=<name>:/etc/llmlatch/<name>.key
+Restart=always
+RestartSec=2
+TimeoutStopSec=40
+
+# It handles input from the internet, so it runs as a throwaway user that can
+# read nothing but its own config.
+DynamicUser=yes
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectProc=invisible
+ProcSubset=pid
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+UMask=0077
+MemoryMax=512M
+TasksMax=128
+
+[Install]
+WantedBy=multi-user.target
